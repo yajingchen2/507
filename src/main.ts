@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { createClassroom, type ClassroomSeat } from './classroom';
+import {
+  createClassroom,
+  type ClassroomSeat,
+  type SnackCabinetDoor,
+  type SnackOption,
+} from './classroom';
 import { FirstPersonControls } from './controls';
 import { roles, type RoleId } from './roles';
 import './style.css';
@@ -12,8 +17,15 @@ const pauseMenu = document.querySelector<HTMLElement>('#pause-menu')!;
 const startHint = document.querySelector<HTMLElement>('#start-hint')!;
 const roleLabel = document.querySelector<HTMLElement>('#role-label')!;
 const snack = document.querySelector<HTMLElement>('#snack')!;
+const snackIcon = document.querySelector<HTMLElement>('#snack-icon')!;
 const snackCount = document.querySelector<HTMLElement>('#snack-count')!;
+const hudHint = document.querySelector<HTMLElement>('#hud-hint')!;
 const actionHint = document.querySelector<HTMLElement>('#action-hint')!;
+const crosshair = document.querySelector<HTMLElement>('#crosshair')!;
+const pointerDot = document.querySelector<HTMLElement>('#pointer-dot')!;
+const cabinetPanel = document.querySelector<HTMLElement>('#cabinet-panel')!;
+const cabinetPanelText = document.querySelector<HTMLElement>('#cabinet-panel-text')!;
+const takeSnackButton = document.querySelector<HTMLButtonElement>('#take-snack-button')!;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -37,40 +49,35 @@ scene.add(sunlight);
 const camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.1, 100);
 const classroom = createClassroom(scene);
 const raycaster = new THREE.Raycaster();
-const screenCenter = new THREE.Vector2(0, 0);
+const pointerPosition = new THREE.Vector2(0, 0);
 let currentRole: RoleId | undefined;
 let currentSeat: ClassroomSeat | undefined;
+let carriedSnack: SnackOption | undefined;
 let snackPortions = 0;
+let hasTakenSnack = false;
 let primaryHeld = false;
-let waitingForRelease = false;
 let biteProgress = 0;
+let pointerInsideCanvas = false;
+let inClassroomMode = false;
+let mouseLookFallback = false;
+let cabinetView = false;
+let cabinetTransition = false;
+let cabinetClosing = false;
+let cabinetReturnPose: ReturnType<FirstPersonControls['getPose']> | undefined;
+let hoveredCabinet = false;
+let hoveredDoor: SnackCabinetDoor | undefined;
+let selectedDoor: SnackCabinetDoor | undefined;
+let previousFrame = performance.now();
 let controls: FirstPersonControls;
 
 function updateOverlay(paused: boolean): void {
   hud.classList.toggle('hidden', paused);
   pauseMenu.classList.toggle('hidden', !paused);
   startHint.classList.toggle('hidden', paused || document.pointerLockElement === renderer.domElement);
-  startHint.textContent = '点击画面继续 · Esc 暂停';
+  startHint.textContent = currentRole === 'snacker' && (!inClassroomMode || mouseLookFallback)
+    ? 'WASD 移动 · 按住右键转向 · Esc 暂停'
+    : '点击画面继续 · Esc 暂停';
   if (paused) actionHint.classList.add('hidden');
-}
-
-function canPickUpSnack(): boolean {
-  if (currentRole !== 'snacker' || snackPortions > 0 || !classroom.snackPickup.visible) return false;
-  camera.updateMatrixWorld(true);
-  classroom.snackPickup.updateWorldMatrix(true, true);
-  raycaster.setFromCamera(screenCenter, camera);
-  const [hit] = raycaster.intersectObject(classroom.snackPickup, true);
-  return hit !== undefined && hit.distance <= 3;
-}
-
-function findSeatInView(): ClassroomSeat | undefined {
-  if (currentRole !== 'snacker' || currentSeat) return undefined;
-  camera.updateMatrixWorld(true);
-  const targets = classroom.seats.map((seat) => seat.target);
-  raycaster.setFromCamera(screenCenter, camera);
-  const [hit] = raycaster.intersectObjects(targets, true);
-  if (!hit || hit.distance > 2.8) return undefined;
-  return classroom.seats.find((seat) => seat.target === hit.object);
 }
 
 function isInsideClassroom(): boolean {
@@ -81,14 +88,181 @@ function isInsideClassroom(): boolean {
 function refreshSnackHud(): void {
   const visible = currentRole === 'snacker' && snackPortions > 0;
   snack.classList.toggle('hidden', !visible);
+  snackIcon.textContent = carriedSnack?.icon ?? '🍪';
+  snackIcon.setAttribute('aria-label', carriedSnack?.name ?? '零食');
   snackCount.textContent = String(snackPortions);
+}
+
+function updateHudHint(): void {
+  const hint = currentRole === 'snacker' && inClassroomMode
+    ? mouseLookFallback
+      ? 'W A S D <span>移动</span><b>·</b> 按住右键 <span>转向</span><b>·</b> E <span>坐下/起身</span><b>·</b> 按住左键 <span>吃</span><b>·</b> Esc <span>暂停</span>'
+      : 'W A S D <span>移动</span><b>·</b> 鼠标 <span>转向</span><b>·</b> E <span>坐下/起身</span><b>·</b> 按住左键 <span>吃</span><b>·</b> Esc <span>暂停</span>'
+    : currentRole === 'snacker'
+      ? 'W A S D <span>移动</span><b>·</b> 按住右键 <span>转向</span><b>·</b> 光标 <span>选择</span><b>·</b> Esc <span>暂停</span>'
+      : 'W A S D <span>移动</span><b>·</b> 鼠标 <span>转向</span><b>·</b> Esc <span>暂停</span>';
+  if (hudHint.innerHTML !== hint) hudHint.innerHTML = hint;
+}
+
+function pointerRayAvailable(): boolean {
+  if (!pointerInsideCanvas) return false;
+  camera.updateMatrixWorld(true);
+  classroom.snackCabinet.root.updateWorldMatrix(true, true);
+  raycaster.setFromCamera(pointerPosition, camera);
+  return true;
+}
+
+function findCabinetUnderPointer(): boolean {
+  if (!pointerRayAvailable()) return false;
+  const { snackCabinet } = classroom;
+  if (snackCabinet.bounds.distanceToPoint(camera.position) > 5.2) return false;
+  return raycaster.intersectObjects(snackCabinet.hoverTargets, true).length > 0;
+}
+
+function findDoorUnderPointer(): SnackCabinetDoor | undefined {
+  if (!pointerRayAvailable()) return undefined;
+  const targets = classroom.snackCabinet.doors.map((door) => door.hitTarget);
+  const [hit] = raycaster.intersectObjects(targets, true);
+  if (!hit) return undefined;
+  return classroom.snackCabinet.doors.find((door) => door.hitTarget === hit.object);
+}
+
+function findSeatInView(): ClassroomSeat | undefined {
+  if (currentRole !== 'snacker' || currentSeat) return undefined;
+  camera.updateMatrixWorld(true);
+  const targets = classroom.seats.map((seat) => seat.target);
+  raycaster.setFromCamera(pointerPosition, camera);
+  const [hit] = raycaster.intersectObjects(targets, true);
+  if (!hit || hit.distance > 2.8) return undefined;
+  return classroom.seats.find((seat) => seat.target === hit.object);
+}
+
+function updateCabinetHover(): void {
+  const { snackCabinet } = classroom;
+  hoveredCabinet = false;
+  hoveredDoor = undefined;
+  const paused = !pauseMenu.classList.contains('hidden');
+
+  if (currentRole === 'snacker' && !paused && !cabinetView && !cabinetTransition && !inClassroomMode) {
+    hoveredCabinet = findCabinetUnderPointer();
+  } else if (currentRole === 'snacker' && !paused && cabinetView && !cabinetTransition) {
+    hoveredDoor = findDoorUnderPointer();
+  }
+
+  snackCabinet.outline.visible = hoveredCabinet;
+  if (hoveredCabinet) snackCabinet.outline.update();
+  for (const door of snackCabinet.doors) {
+    door.highlight.visible = cabinetView && hoveredDoor === door;
+    if (door.highlight.visible) door.highlight.update();
+  }
+}
+
+function refreshCabinetUi(): void {
+  const freePointerVisible = currentRole === 'snacker' && !inClassroomMode
+    && pauseMenu.classList.contains('hidden') && pointerInsideCanvas;
+  pointerDot.classList.toggle('hidden', !freePointerVisible);
+  crosshair.classList.toggle('hidden', currentRole === 'snacker' && (!inClassroomMode || cabinetView));
+
+  cabinetPanel.classList.toggle('hidden', !cabinetView || cabinetTransition);
+  const canTake = Boolean(selectedDoor?.open) && !hasTakenSnack;
+  takeSnackButton.classList.toggle('hidden', !canTake);
+  if (selectedDoor) {
+    const text = hasTakenSnack
+      ? '每局只能带走一份零食'
+      : `已打开：${selectedDoor.snack.name}`;
+    if (cabinetPanelText.textContent !== text) cabinetPanelText.textContent = text;
+    const buttonText = `拿走${selectedDoor.snack.name}`;
+    if (takeSnackButton.textContent !== buttonText) takeSnackButton.textContent = buttonText;
+  } else {
+    const text = '选择一格，看看里面有什么';
+    if (cabinetPanelText.textContent !== text) cabinetPanelText.textContent = text;
+  }
+}
+
+function showCabinetView(): void {
+  if (cabinetView || cabinetTransition) return;
+  cabinetReturnPose = controls.getPose();
+  cabinetView = true;
+  cabinetTransition = true;
+  startHint.classList.add('hidden');
+  selectedDoor = undefined;
+  controls.moveCameraTo({
+    position: [11.2, 1.85, 15.3],
+    yaw: Math.PI / 2,
+    pitch: 0,
+    fov: 58,
+  }, 850, () => {
+    cabinetTransition = false;
+    updateCabinetHover();
+    refreshCabinetUi();
+  });
+  refreshCabinetUi();
+}
+
+function leaveCabinetView(snackToTake?: SnackOption): void {
+  if (!cabinetReturnPose || cabinetClosing) return;
+  cabinetClosing = true;
+  cabinetView = false;
+  cabinetTransition = true;
+  selectedDoor = undefined;
+  takeSnackButton.classList.add('hidden');
+  const returnPose = cabinetReturnPose;
+  controls.moveCameraTo(returnPose, 700, () => {
+    cabinetView = false;
+    cabinetTransition = false;
+    cabinetClosing = false;
+    cabinetReturnPose = undefined;
+    controls.setInteractionLocked(false);
+    startHint.textContent = 'WASD 移动 · 按住右键转向 · Esc 暂停';
+    startHint.classList.remove('hidden');
+    if (snackToTake) {
+      carriedSnack = snackToTake;
+      snackPortions = 1;
+      refreshSnackHud();
+    }
+    updateCabinetHover();
+    refreshCabinetUi();
+  });
+  refreshCabinetUi();
+}
+
+function toggleCabinetDoor(door: SnackCabinetDoor): void {
+  door.open = !door.open;
+  door.contents.visible = door.open;
+  door.pivot.userData.targetRotation = door.open ? -1.32 : 0;
+  selectedDoor = door.open ? door : undefined;
+  refreshCabinetUi();
+}
+
+function handleCanvasClick(): void {
+  if (currentRole !== 'snacker' || cabinetTransition || pauseMenu.classList.contains('hidden') === false) return;
+
+  updateCabinetHover();
+  if (cabinetView) {
+    if (hoveredDoor) toggleCabinetDoor(hoveredDoor);
+    return;
+  }
+  if (!inClassroomMode && hoveredCabinet) showCabinetView();
+}
+
+function takeSelectedSnack(): void {
+  if (!selectedDoor?.open || hasTakenSnack) return;
+  hasTakenSnack = true;
+  leaveCabinetView(selectedDoor.snack);
 }
 
 controls = new FirstPersonControls(camera, renderer.domElement, classroom.colliders, {
   onPause: () => updateOverlay(true),
   onResume: () => updateOverlay(false),
   onLockError: () => {
-    startHint.textContent = '鼠标锁定失败，请点击画面或继续按钮重试。';
+    if (currentRole === 'snacker' && inClassroomMode) {
+      mouseLookFallback = true;
+      controls.setMouseMode('free');
+      updateHudHint();
+      startHint.textContent = '鼠标锁定不可用：按住右键拖动转向';
+    } else {
+      startHint.textContent = '鼠标锁定失败，请点击画面或继续按钮重试。';
+    }
     startHint.classList.remove('hidden');
   },
   onInteract: () => {
@@ -102,49 +276,81 @@ controls = new FirstPersonControls(camera, renderer.domElement, classroom.collid
     if (seat) {
       currentSeat = seat;
       controls.sit(seat.sittingPosition, seat.yaw);
-      return;
     }
-    if (!canPickUpSnack()) return;
-    snackPortions = 2;
-    classroom.snackPickup.visible = false;
-    refreshSnackHud();
+  },
+  onEscape: () => {
+    if (cabinetView && !cabinetClosing) {
+      leaveCabinetView();
+    } else {
+      controls.pause();
+    }
   },
   onPrimaryAction: (pressed) => {
     primaryHeld = pressed;
-    if (!pressed) waitingForRelease = false;
   },
 });
+
+function resetCabinet(): void {
+  for (const door of classroom.snackCabinet.doors) {
+    door.open = false;
+    door.pivot.rotation.y = 0;
+    door.pivot.userData.targetRotation = 0;
+    door.contents.visible = false;
+    door.highlight.visible = false;
+  }
+  classroom.snackCabinet.outline.visible = false;
+  cabinetView = false;
+  cabinetTransition = false;
+  cabinetClosing = false;
+  cabinetReturnPose = undefined;
+  hoveredCabinet = false;
+  hoveredDoor = undefined;
+  selectedDoor = undefined;
+  controls.setInteractionLocked(false);
+  refreshCabinetUi();
+}
 
 function enterGame(roleId: RoleId): void {
   const role = roles[roleId];
   currentRole = roleId;
   currentSeat = undefined;
+  carriedSnack = undefined;
   snackPortions = 0;
+  hasTakenSnack = false;
   primaryHeld = false;
-  waitingForRelease = false;
   biteProgress = 0;
-  classroom.snackPickup.visible = true;
+  inClassroomMode = false;
+  mouseLookFallback = false;
+  updateHudHint();
+  resetCabinet();
   refreshSnackHud();
   controls.reset(role);
+  controls.setMouseMode(roleId === 'snacker' ? 'free' : 'pointer-lock');
   roleLabel.textContent = role.label;
   menu.classList.add('hidden');
   game.classList.remove('hidden');
   pauseMenu.classList.add('hidden');
   hud.classList.remove('hidden');
-  startHint.classList.remove('hidden');
+  startHint.classList.toggle('hidden', roleId === 'snacker');
+  if (roleId === 'snacker') controls.resume();
+  refreshCabinetUi();
 }
 
 function returnToMenu(): void {
   controls.disable();
   currentRole = undefined;
   currentSeat = undefined;
+  carriedSnack = undefined;
   snackPortions = 0;
   primaryHeld = false;
-  waitingForRelease = false;
   biteProgress = 0;
-  classroom.snackPickup.visible = true;
+  inClassroomMode = false;
+  mouseLookFallback = false;
+  updateHudHint();
+  resetCabinet();
   refreshSnackHud();
   actionHint.classList.add('hidden');
+  pointerDot.classList.add('hidden');
   game.classList.add('hidden');
   menu.classList.remove('hidden');
   pauseMenu.classList.add('hidden');
@@ -154,17 +360,41 @@ document.querySelectorAll<HTMLButtonElement>('[data-role]').forEach((button) => 
   button.addEventListener('click', () => enterGame(button.dataset.role as RoleId));
 });
 document.querySelector<HTMLButtonElement>('#resume-button')!.addEventListener('click', () => {
-  if (document.pointerLockElement === renderer.domElement) {
+  if (currentRole === 'snacker' && (!inClassroomMode || mouseLookFallback)) {
     controls.resume();
   } else {
     controls.requestPointerLock();
   }
 });
 document.querySelector<HTMLButtonElement>('#menu-button')!.addEventListener('click', returnToMenu);
+takeSnackButton.addEventListener('click', takeSelectedSnack);
+renderer.domElement.addEventListener('click', handleCanvasClick);
+renderer.domElement.addEventListener('pointermove', (event) => {
+  const bounds = renderer.domElement.getBoundingClientRect();
+  if (inClassroomMode && mouseLookFallback) {
+    pointerPosition.set(0, 0);
+  } else {
+    pointerPosition.set(
+      ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+      -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
+    );
+  }
+  pointerInsideCanvas = true;
+  pointerDot.style.left = `${event.clientX}px`;
+  pointerDot.style.top = `${event.clientY}px`;
+});
+renderer.domElement.addEventListener('pointerleave', () => {
+  if (document.pointerLockElement !== renderer.domElement) pointerInsideCanvas = false;
+});
 
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement !== renderer.domElement && menu.classList.contains('hidden')
-    && pauseMenu.classList.contains('hidden')) {
+  if (document.pointerLockElement === renderer.domElement) {
+    pointerPosition.set(0, 0);
+    pointerInsideCanvas = true;
+    pointerDot.classList.add('hidden');
+    startHint.classList.add('hidden');
+  } else if (currentRole === 'snacker' && inClassroomMode
+    && !pauseMenu.classList.contains('hidden')) {
     startHint.classList.remove('hidden');
   }
 });
@@ -172,49 +402,71 @@ document.addEventListener('pointerlockchange', () => {
 function animate(now: number): void {
   requestAnimationFrame(animate);
   controls.update(now);
+
+  const delta = Math.min((now - previousFrame) / 1000, 0.05);
+  for (const door of classroom.snackCabinet.doors) {
+    const targetRotation = Number(door.pivot.userData.targetRotation ?? 0);
+    door.pivot.rotation.y = THREE.MathUtils.damp(door.pivot.rotation.y, targetRotation, 9, delta);
+  }
+
+  if (currentRole === 'snacker' && !inClassroomMode && !cabinetView && isInsideClassroom()) {
+    inClassroomMode = true;
+    updateHudHint();
+    controls.setMouseMode('pointer-lock');
+    startHint.textContent = '进入教室后点击画面继续 · Esc 暂停';
+    startHint.classList.remove('hidden');
+    pointerDot.classList.add('hidden');
+  }
+
   if (currentRole === 'snacker' && currentSeat && snackPortions > 0
-    && primaryHeld && !waitingForRelease && isInsideClassroom()) {
-    biteProgress += Math.min((now - previousFrame) / 1000, 0.05);
+    && primaryHeld && isInsideClassroom()) {
+    biteProgress += delta;
     if (biteProgress >= 0.7) {
-      snackPortions -= 1;
-      waitingForRelease = true;
+      snackPortions = 0;
       biteProgress = 0;
       refreshSnackHud();
     }
   }
-  previousFrame = now;
+
+  updateCabinetHover();
+  refreshCabinetUi();
   actionHint.classList.add('hidden');
   if (pauseMenu.classList.contains('hidden') && currentRole === 'snacker') {
-    if (currentSeat) {
-      actionHint.textContent = '按 E 起身';
+    if (cabinetView) {
+      if (!cabinetTransition && hoveredDoor) {
+        actionHint.textContent = hoveredDoor.open
+          ? `点击关闭${hoveredDoor.snack.name}`
+          : `点击打开${hoveredDoor.snack.name}`;
+        actionHint.classList.remove('hidden');
+      }
+    } else if (!inClassroomMode && hoveredCabinet) {
+      actionHint.textContent = '点击查看零食柜';
+      actionHint.classList.remove('hidden');
+    } else if (currentSeat) {
+      if (snackPortions > 0 && primaryHeld) {
+        actionHint.textContent = `按住左键吃 ${Math.min(100, Math.round(biteProgress / 0.7 * 100))}%`;
+      } else if (snackPortions > 0) {
+        actionHint.textContent = '按住左键吃';
+      } else {
+        actionHint.textContent = '按 E 起身';
+      }
       actionHint.classList.remove('hidden');
     } else if (findSeatInView()) {
       actionHint.textContent = 'E 坐下';
       actionHint.classList.remove('hidden');
-    } else if (canPickUpSnack()) {
-      actionHint.textContent = '按 E 拾取饼干';
-      actionHint.classList.remove('hidden');
     } else if (snackPortions > 0 && !isInsideClassroom()) {
-      actionHint.textContent = '进入教室并坐下后按住左键吃';
-      actionHint.classList.remove('hidden');
-    } else if (snackPortions > 0 && !currentSeat) {
-      actionHint.textContent = '坐下后按住左键吃';
-      actionHint.classList.remove('hidden');
-    } else if (snackPortions > 0 && waitingForRelease && isInsideClassroom()) {
-      actionHint.textContent = '松开并再次按住左键，继续吃';
+      actionHint.textContent = '从后门进教室，找个座位';
       actionHint.classList.remove('hidden');
     } else if (snackPortions > 0 && isInsideClassroom()) {
-      actionHint.textContent = primaryHeld
-        ? `按住左键吃 ${Math.min(100, Math.round(biteProgress / 0.7 * 100))}%`
-        : '按住左键吃';
+      actionHint.textContent = '靠近课桌，按 E 坐下';
       actionHint.classList.remove('hidden');
     }
   }
   snack.style.setProperty('--bite-progress', `${Math.min(1, biteProgress / 0.7)}`);
   snack.classList.toggle('snack-one-left', snackPortions === 1);
+  previousFrame = now;
   renderer.render(scene, camera);
 }
-let previousFrame = performance.now();
 requestAnimationFrame(animate);
 
 window.addEventListener('resize', () => {

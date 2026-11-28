@@ -17,8 +17,8 @@
             <button class="role-card student-card" data-role="snacker">
               <span class="role-emoji">🍪</span>
               <span class="role-name">偷吃者</span>
-              <span class="role-description">从后门外的走廊出发，先拿一块饼干。</span>
-              <span class="role-action">进入教室 <span aria-hidden="true">→</span></span>
+              <span class="role-description">从后门外的走廊出发，先去零食柜选一份。</span>
+              <span class="role-action">进入走廊 <span aria-hidden="true">→</span></span>
             </button>
             <button class="role-card teacher-card" data-role="supervisor">
               <span class="role-emoji">📚</span>
@@ -36,14 +36,19 @@
         <div id="game-canvas"></div>
         <div id="hud" class="hud hidden">
           <div class="hud-role"><span class="hud-role-dot"></span><span id="role-label"></span></div>
-          <div class="hud-hint">W A S D <span>移动</span><b>·</b> 鼠标 <span>转向</span><b>·</b> E <span>拾取</span><b>·</b> 按住左键 <span>吃</span><b>·</b> Esc <span>暂停</span></div>
+          <div id="hud-hint" class="hud-hint">W A S D <span>移动</span><b>·</b> 鼠标 <span>转向</span><b>·</b> E <span>坐下</span><b>·</b> 按住左键 <span>吃</span><b>·</b> Esc <span>暂停</span></div>
           <div id="crosshair" class="crosshair"></div>
           <div id="action-hint" class="action-hint hidden"></div>
           <div id="snack" class="snack hidden" aria-hidden="true">
-            <div class="snack-cookie"><span></span><span></span><span></span><span></span><span></span></div>
+            <div class="snack-food"><span id="snack-icon">🍪</span></div>
             <div id="snack-count" class="snack-count">2</div>
             <div class="snack-hand"></div>
           </div>
+        </div>
+        <div id="pointer-dot" class="pointer-dot hidden" aria-hidden="true"></div>
+        <div id="cabinet-panel" class="cabinet-panel hidden">
+          <p id="cabinet-panel-text">选择一格，看看里面有什么</p>
+          <button id="take-snack-button" class="take-snack-button hidden" type="button">拿走零食</button>
         </div>
         <div id="pause-menu" class="modal hidden">
           <div class="modal-card">

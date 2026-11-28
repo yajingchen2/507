@@ -6,8 +6,18 @@ export interface ControlCallbacks {
   onResume: () => void;
   onLockError: () => void;
   onInteract: () => void;
+  onEscape: () => void;
   onPrimaryAction: (pressed: boolean) => void;
 }
+
+export interface CameraPose {
+  position: THREE.Vector3Tuple;
+  yaw: number;
+  pitch: number;
+  fov: number;
+}
+
+type MouseMode = 'pointer-lock' | 'free';
 
 export class FirstPersonControls {
   readonly camera: THREE.PerspectiveCamera;
@@ -22,7 +32,18 @@ export class FirstPersonControls {
   private enabled = false;
   private paused = true;
   private sitting = false;
+  private interactionLocked = false;
+  private rightMouseHeld = false;
+  private ignorePointerLockExit = false;
+  private mouseMode: MouseMode = 'pointer-lock';
   private lastFrame = 0;
+  private cameraMotion?: {
+    from: CameraPose;
+    to: CameraPose;
+    start: number;
+    duration: number;
+    onComplete?: () => void;
+  };
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -38,6 +59,7 @@ export class FirstPersonControls {
     this.element.addEventListener('click', this.onClick);
     document.addEventListener('mousedown', this.onMouseDown);
     document.addEventListener('mouseup', this.onMouseUp);
+    document.addEventListener('contextmenu', this.onContextMenu);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('mousemove', this.onMouseMove);
     document.addEventListener('keydown', this.onKeyDown);
@@ -49,6 +71,9 @@ export class FirstPersonControls {
     this.enabled = true;
     this.keys.clear();
     this.sitting = false;
+    this.interactionLocked = false;
+    this.cameraMotion = undefined;
+    this.rightMouseHeld = false;
     this.callbacks.onPrimaryAction(false);
     this.yaw = role.yaw;
     this.pitch = 0;
@@ -58,10 +83,53 @@ export class FirstPersonControls {
     this.lastFrame = 0;
   }
 
+  setMouseMode(mode: MouseMode): void {
+    if (this.mouseMode === mode) return;
+    this.mouseMode = mode;
+    this.element.style.cursor = mode === 'free' ? 'none' : '';
+    if (mode === 'free' && document.pointerLockElement === this.element) {
+      this.ignorePointerLockExit = true;
+      document.exitPointerLock();
+    }
+  }
+
+  setInteractionLocked(locked: boolean): void {
+    this.interactionLocked = locked;
+    if (locked) {
+      this.keys.clear();
+      this.rightMouseHeld = false;
+      this.callbacks.onPrimaryAction(false);
+    }
+  }
+
+  getPose(): CameraPose {
+    return {
+      position: [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+      yaw: this.yaw,
+      pitch: this.pitch,
+      fov: this.camera.fov,
+    };
+  }
+
+  moveCameraTo(pose: CameraPose, duration: number, onComplete?: () => void): void {
+    this.setInteractionLocked(true);
+    this.cameraMotion = {
+      from: this.getPose(),
+      to: pose,
+      start: performance.now(),
+      duration,
+      onComplete,
+    };
+  }
+
   disable(): void {
     this.enabled = false;
     this.paused = true;
     this.keys.clear();
+    this.cameraMotion = undefined;
+    this.interactionLocked = false;
+    this.rightMouseHeld = false;
+    this.element.style.cursor = '';
     this.callbacks.onPrimaryAction(false);
     if (document.pointerLockElement === this.element) document.exitPointerLock();
   }
@@ -120,7 +188,11 @@ export class FirstPersonControls {
   }
 
   update(now: number): void {
-    if (!this.active || this.paused || this.sitting) return;
+    if (this.cameraMotion) {
+      this.updateCameraMotion(now);
+      return;
+    }
+    if (!this.canControl() || this.sitting) return;
     const delta = Math.min((now - (this.lastFrame || now)) / 1000, 0.05);
     this.lastFrame = now;
     const forward = Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS'));
@@ -155,10 +227,43 @@ export class FirstPersonControls {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 
-  private onClick = (): void => {
-    if (this.enabled && document.pointerLockElement !== this.element) {
-      this.requestPointerLock();
+  private canControl(): boolean {
+    return this.enabled && !this.paused && !this.interactionLocked
+      && (this.mouseMode === 'free' || this.active);
+  }
+
+  private updateCameraMotion(now: number): void {
+    const motion = this.cameraMotion!;
+    const progress = THREE.MathUtils.clamp((now - motion.start) / motion.duration, 0, 1);
+    const eased = progress * progress * (3 - 2 * progress);
+    this.camera.position.set(
+      THREE.MathUtils.lerp(motion.from.position[0], motion.to.position[0], eased),
+      THREE.MathUtils.lerp(motion.from.position[1], motion.to.position[1], eased),
+      THREE.MathUtils.lerp(motion.from.position[2], motion.to.position[2], eased),
+    );
+    const yawDelta = Math.atan2(
+      Math.sin(motion.to.yaw - motion.from.yaw),
+      Math.cos(motion.to.yaw - motion.from.yaw),
+    );
+    this.yaw = motion.from.yaw + yawDelta * eased;
+    this.pitch = THREE.MathUtils.lerp(motion.from.pitch, motion.to.pitch, eased);
+    this.camera.fov = THREE.MathUtils.lerp(motion.from.fov, motion.to.fov, eased);
+    this.camera.updateProjectionMatrix();
+    this.updateCameraRotation();
+
+    if (progress === 1) {
+      this.cameraMotion = undefined;
+      motion.onComplete?.();
     }
+  }
+
+  private onClick = (): void => {
+    if (!this.enabled || this.interactionLocked) return;
+    if (this.mouseMode === 'free') {
+      if (this.paused) this.resume();
+      return;
+    }
+    if (document.pointerLockElement !== this.element) this.requestPointerLock();
   };
 
   private onPointerLockChange = (): void => {
@@ -167,13 +272,15 @@ export class FirstPersonControls {
       this.paused = false;
       this.lastFrame = performance.now();
       this.callbacks.onResume();
-    } else if (!this.paused) {
+    } else if (!this.paused && !this.ignorePointerLockExit) {
       this.pause();
     }
+    this.ignorePointerLockExit = false;
   };
 
   private onMouseMove = (event: MouseEvent): void => {
-    if (!this.active || this.paused) return;
+    if (this.interactionLocked || this.paused) return;
+    if (this.mouseMode === 'pointer-lock' ? !this.active : !this.rightMouseHeld) return;
     this.yaw -= event.movementX * 0.0022;
     this.pitch = THREE.MathUtils.clamp(this.pitch - event.movementY * 0.0022, -1.42, 1.42);
     this.updateCameraRotation();
@@ -182,15 +289,15 @@ export class FirstPersonControls {
   private onKeyDown = (event: KeyboardEvent): void => {
     if (event.code === 'Escape' && this.enabled) {
       event.preventDefault();
-      this.pause();
+      this.callbacks.onEscape();
       return;
     }
-    if (event.code === 'KeyE' && this.active && !this.paused && !event.repeat) {
+    if (event.code === 'KeyE' && this.canControl() && !event.repeat) {
       event.preventDefault();
       this.callbacks.onInteract();
       return;
     }
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(event.code) && this.active && !this.paused) {
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(event.code) && this.canControl()) {
       event.preventDefault();
       this.keys.add(event.code);
     }
@@ -201,15 +308,26 @@ export class FirstPersonControls {
   };
 
   private onMouseDown = (event: MouseEvent): void => {
-    if (event.button === 0 && this.active && !this.paused) this.callbacks.onPrimaryAction(true);
+    if (!this.canControl()) return;
+    if (event.button === 2 && this.mouseMode === 'free') {
+      this.rightMouseHeld = true;
+      event.preventDefault();
+    }
+    if (event.button === 0) this.callbacks.onPrimaryAction(true);
   };
 
   private onMouseUp = (event: MouseEvent): void => {
     if (event.button === 0) this.callbacks.onPrimaryAction(false);
+    if (event.button === 2) this.rightMouseHeld = false;
+  };
+
+  private onContextMenu = (event: MouseEvent): void => {
+    if (this.mouseMode === 'free') event.preventDefault();
   };
 
   private onBlur = (): void => {
     this.keys.clear();
+    this.rightMouseHeld = false;
     this.callbacks.onPrimaryAction(false);
   };
 }

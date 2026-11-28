@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const palette = {
   wall: 0xf2e2dc,
@@ -41,6 +42,30 @@ export interface ClassroomSeat {
   sittingPosition: THREE.Vector3Tuple;
   standingPosition: THREE.Vector3Tuple;
   yaw: number;
+}
+
+export interface SnackOption {
+  id: string;
+  name: string;
+  icon: string;
+  color: number;
+}
+
+export interface SnackCabinetDoor {
+  snack: SnackOption;
+  pivot: THREE.Group;
+  hitTarget: THREE.Mesh;
+  highlight: THREE.BoxHelper;
+  contents: THREE.Group;
+  open: boolean;
+}
+
+export interface SnackCabinet {
+  root: THREE.Group;
+  bounds: THREE.Box3;
+  hoverTargets: THREE.Object3D[];
+  outline: THREE.BoxHelper;
+  doors: SnackCabinetDoor[];
 }
 
 type ClassroomSeatPlacement = Omit<ClassroomSeat, 'target'>;
@@ -601,27 +626,256 @@ function makeRearDoor(room: THREE.Group): void {
   sphere(door, 0.07, [2.25, 1.18, -0.1], 0xf2d28d);
 }
 
-function makePickupCookie(room: THREE.Group): THREE.Group {
-  const shelfPosition = new THREE.Vector3(7.2, 0, 15.3);
-  box(room, [1.15, 0.9, 1.65], [shelfPosition.x, 0.45, shelfPosition.z], palette.wood, { collider: true });
-  box(room, [1.25, 0.09, 1.76], [shelfPosition.x, 0.94, shelfPosition.z], palette.woodLight);
-  box(room, [1.08, 0.08, 0.09], [shelfPosition.x, 0.28, shelfPosition.z - 0.73], palette.woodLight);
+function makeCabinetSnack(parent: THREE.Group, snack: SnackOption): THREE.Group {
+  const treat = new THREE.Group();
+  parent.add(treat);
 
-  const pickup = new THREE.Group();
-  pickup.position.set(7.95, 1.13, shelfPosition.z);
-  room.add(pickup);
-  const cookie = sphere(pickup, 0.28, [0, 0, 0], 0xe7ad62);
-  cookie.scale.set(1, 0.36, 1);
-  for (const [x, z] of [[-0.13, -0.1], [0.12, -0.14], [-0.04, 0.12], [0.17, 0.1], [-0.19, 0.08]]) {
-    const chip = sphere(pickup, 0.035, [x, 0.085, z], 0x70452f);
-    chip.scale.set(1, 0.5, 1);
+  if (snack.id === 'cookie') {
+    ellipsoid(treat, [0.07, 0.2, 0.23], [0, 0, 0], snack.color);
+    for (const [y, z] of [[0.08, -0.1], [-0.07, -0.12], [0.12, 0.08], [-0.1, 0.12], [0, 0.02]]) {
+      sphere(treat, 0.025, [0.071, y, z], 0x71442b);
+    }
+  } else if (snack.id === 'chips') {
+    for (const [y, z, tilt] of [[-0.05, -0.12, -0.22], [0.02, 0, 0.16], [0.07, 0.12, -0.1]]) {
+      const chip = ellipsoid(treat, [0.025, 0.15, 0.2], [0, y, z], snack.color);
+      chip.rotation.x = tilt;
+    }
+  } else if (snack.id === 'popcorn') {
+    for (const [y, z, size] of [
+      [-0.03, 0, 0.1], [0.05, -0.12, 0.09], [0.06, 0.12, 0.1],
+      [0.16, -0.05, 0.09], [0.15, 0.1, 0.08], [-0.13, -0.1, 0.08], [-0.12, 0.1, 0.09],
+    ]) {
+      sphere(treat, size, [0, y, z], snack.color);
+    }
+  } else if (snack.id === 'donut') {
+    const donut = new THREE.Mesh(
+      new THREE.TorusGeometry(0.18, 0.075, 12, 28),
+      new THREE.MeshStandardMaterial({ color: snack.color, roughness: 0.62 }),
+    );
+    donut.rotation.y = Math.PI / 2;
+    donut.position.x = 0.03;
+    donut.castShadow = true;
+    treat.add(donut);
+    for (const [y, z, color] of [
+      [0.19, -0.04, 0xfff0a8], [0.12, 0.16, 0xff74a3], [-0.12, 0.14, 0xf5ebd6],
+      [-0.18, -0.05, 0x8dd5f0], [0, -0.19, 0xfff0a8],
+    ]) {
+      sphere(treat, 0.025, [0.08, y, z], color);
+    }
+  } else if (snack.id === 'chocolate') {
+    box(treat, [0.12, 0.2, 0.38], [0, 0, 0], snack.color);
+    for (const y of [-0.055, 0.055]) {
+      for (const z of [-0.1, 0, 0.1]) {
+        box(treat, [0.015, 0.07, 0.075], [0.067, y, z], 0x8b482e);
+      }
+    }
+  } else if (snack.id === 'gummy') {
+    for (const [y, z, color] of [
+      [-0.08, -0.12, 0xff554b], [-0.08, 0.12, 0xffcc38],
+      [0.09, -0.1, 0x62d86c], [0.09, 0.12, 0xe95bb5],
+    ]) {
+      ellipsoid(treat, [0.09, 0.12, 0.09], [0, y, z], color);
+    }
+  } else if (snack.id === 'pretzel') {
+    for (const z of [-0.09, 0.09]) {
+      const loop = new THREE.Mesh(
+        new THREE.TorusGeometry(0.11, 0.045, 10, 20),
+        new THREE.MeshStandardMaterial({ color: snack.color, roughness: 0.68 }),
+      );
+      loop.rotation.y = Math.PI / 2;
+      loop.position.set(0, 0.02, z);
+      loop.castShadow = true;
+      treat.add(loop);
+    }
+    limb(treat, [0, -0.04, -0.18], [0, -0.12, 0], 0.045, snack.color);
+    limb(treat, [0, -0.12, 0], [0, -0.04, 0.18], 0.045, snack.color);
+  } else if (snack.id === 'wafer') {
+    for (const z of [-0.12, 0, 0.12]) {
+      const roll = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.085, 0.085, 0.38, 12),
+        new THREE.MeshStandardMaterial({ color: snack.color, roughness: 0.66 }),
+      );
+      roll.rotation.x = Math.PI / 2;
+      roll.position.set(0, 0, z);
+      roll.castShadow = true;
+      treat.add(roll);
+    }
+  } else {
+    const biscuit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.17, 0.17, 0.08, 24),
+      new THREE.MeshStandardMaterial({ color: snack.color, roughness: 0.7 }),
+    );
+    biscuit.rotation.z = Math.PI / 2;
+    biscuit.castShadow = true;
+    treat.add(biscuit);
+    const filling = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.12, 0.04, 24),
+      new THREE.MeshStandardMaterial({ color: 0xf6e4b7, roughness: 0.7 }),
+    );
+    filling.rotation.z = Math.PI / 2;
+    treat.add(filling);
   }
-  return pickup;
+
+  return treat;
+}
+
+function makeSnackCabinet(room: THREE.Group): SnackCabinet {
+  const root = new THREE.Group();
+  root.name = 'Snack cabinet';
+  room.add(root);
+
+  const centerX = 7.12;
+  const centerZ = 15.3;
+  const frontX = 7.86;
+  const bottomY = 0.28;
+  const topY = 3.42;
+  const middleY = (bottomY + topY) / 2;
+  const width = 3.45;
+  const depth = 1.42;
+  const wood = new THREE.MeshStandardMaterial({ color: 0xffb52e, roughness: 0.48 });
+  const woodLight = new THREE.MeshStandardMaterial({ color: 0xffca4e, roughness: 0.4 });
+  const inside = new THREE.MeshStandardMaterial({ color: 0x93501e, roughness: 0.84 });
+  const hingeMaterial = new THREE.MeshStandardMaterial({ color: 0x9a8673, roughness: 0.45, metalness: 0.35 });
+  const handleMaterial = new THREE.MeshStandardMaterial({ color: 0xffe69b, roughness: 0.3 });
+
+  colliders.push(new THREE.Box3(
+    new THREE.Vector3(centerX - depth / 2, 0, centerZ - width / 2),
+    new THREE.Vector3(centerX + depth / 2, 2.4, centerZ + width / 2),
+  ));
+
+  const hoverTargets: THREE.Object3D[] = [];
+  const frontFrameX = frontX - 0.08;
+  for (const z of [centerZ - width / 2 + 0.07, centerZ + width / 2 - 0.07]) {
+    const sideFrame = new THREE.Mesh(
+      new RoundedBoxGeometry(0.18, topY - bottomY - 0.12, 0.14, 4, 0.045),
+      wood,
+    );
+    sideFrame.position.set(frontFrameX, middleY, z);
+    sideFrame.castShadow = true;
+    root.add(sideFrame);
+    hoverTargets.push(sideFrame);
+  }
+  for (const y of [bottomY + 0.07, topY - 0.07]) {
+    const horizontalFrame = new THREE.Mesh(
+      new RoundedBoxGeometry(0.18, 0.14, width - 0.14, 4, 0.05),
+      woodLight,
+    );
+    horizontalFrame.position.set(frontFrameX, y, centerZ);
+    horizontalFrame.castShadow = true;
+    root.add(horizontalFrame);
+    hoverTargets.push(horizontalFrame);
+  }
+
+  box(
+    root,
+    [0.12, topY - bottomY - 0.22, width - 0.2],
+    [centerX - depth / 2 + 0.12, middleY, centerZ],
+    0xffb52e,
+    { material: inside },
+  );
+  box(root, [0.12, topY - bottomY - 0.24, width - 0.2], [centerX - depth / 2 + 0.07, middleY, centerZ], 0xffb52e, { material: wood });
+  for (const z of [centerZ - width / 2 + 0.07, centerZ + width / 2 - 0.07]) {
+    box(root, [depth - 0.18, topY - bottomY - 0.22, 0.14], [centerX, middleY, z], 0xffb52e, { material: wood });
+  }
+  for (const y of [bottomY + 0.07, topY - 0.07]) {
+    box(root, [depth - 0.12, 0.14, width - 0.18], [centerX + 0.03, y, centerZ], 0xffb52e, { material: wood });
+  }
+
+  const horizontalCell = (topY - bottomY - 0.28) / 3;
+  const insideWidth = width - 0.28;
+  const verticalCell = insideWidth / 3;
+  const dividerX = frontFrameX;
+  for (let column = 0; column <= 3; column += 1) {
+    const z = centerZ + insideWidth / 2 - column * verticalCell;
+    hoverTargets.push(box(root, [0.18, topY - bottomY - 0.14, 0.09], [dividerX, middleY, z], 0xffb52e, { material: woodLight }));
+  }
+  for (let row = 0; row <= 3; row += 1) {
+    const y = topY - 0.08 - row * horizontalCell;
+    hoverTargets.push(box(root, [0.18, 0.1, width - 0.14], [dividerX, y, centerZ], 0xffb52e, { material: woodLight }));
+  }
+
+  const foods: SnackOption[][] = [
+    [
+      { id: 'cookie', name: '曲奇', icon: '🍪', color: 0xd89045 },
+      { id: 'chips', name: '薯片', icon: '🥔', color: 0xf5c445 },
+      { id: 'popcorn', name: '爆米花', icon: '🍿', color: 0xfff0c4 },
+    ],
+    [
+      { id: 'donut', name: '甜甜圈', icon: '🍩', color: 0xe884a7 },
+      { id: 'chocolate', name: '巧克力', icon: '🍫', color: 0x653a2d },
+      { id: 'gummy', name: '软糖', icon: '🍬', color: 0xff71a6 },
+    ],
+    [
+      { id: 'pretzel', name: '椒盐脆饼', icon: '🥨', color: 0xb86c36 },
+      { id: 'wafer', name: '威化卷', icon: '🍥', color: 0xd7a86c },
+      { id: 'sandwich-cookie', name: '夹心饼干', icon: '🍪', color: 0xb77a43 },
+    ],
+  ];
+  const doors: SnackCabinetDoor[] = [];
+
+  for (let row = 0; row < 3; row += 1) {
+    for (let column = 0; column < 3; column += 1) {
+      const doorWidth = verticalCell - 0.12;
+      const doorHeight = horizontalCell - 0.12;
+      const zCenter = centerZ + insideWidth / 2 - verticalCell * (column + 0.5);
+      const yCenter = topY - 0.08 - horizontalCell * (row + 0.5);
+      const hingeZ = zCenter + doorWidth / 2;
+      const pivot = new THREE.Group();
+      pivot.position.set(frontX, yCenter, hingeZ);
+      root.add(pivot);
+
+      const door = new THREE.Mesh(
+        new RoundedBoxGeometry(0.1, doorHeight, doorWidth, 4, 0.035),
+        new THREE.MeshStandardMaterial({
+          color: [0xe94c51, 0x2180ed, 0x40b839, 0x944fd1, 0xff8e22, 0x64ced5, 0xa5cc29, 0x1678df, 0xe95c9b][row * 3 + column],
+          roughness: 0.4,
+        }),
+      );
+      door.position.set(0.04, 0, -doorWidth / 2);
+      door.castShadow = true;
+      door.receiveShadow = true;
+      pivot.add(door);
+
+      for (const hingeY of [-doorHeight * 0.29, doorHeight * 0.29]) {
+        const hinge = box(pivot, [0.07, 0.17, 0.055], [0.1, hingeY, 0.01], 0x9a8673, { material: hingeMaterial });
+        hoverTargets.push(hinge);
+      }
+      const handle = sphere(pivot, 0.075, [0.12, 0, -doorWidth * 0.82], 0xffe69b);
+      handle.material = handleMaterial;
+      const hitTarget = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, doorHeight, doorWidth),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }),
+      );
+      hitTarget.position.set(0.08, 0, -doorWidth / 2);
+      pivot.add(hitTarget);
+
+      const contents = new THREE.Group();
+      contents.position.set(centerX + 0.2, yCenter, zCenter);
+      root.add(contents);
+      makeCabinetSnack(contents, foods[row][column]);
+      contents.visible = false;
+
+      const highlight = new THREE.BoxHelper(pivot, 0xfff2b0);
+      highlight.visible = false;
+      room.add(highlight);
+      doors.push({ snack: foods[row][column], pivot, hitTarget, highlight, contents, open: false });
+      hoverTargets.push(door, handle, hitTarget);
+    }
+  }
+
+  const bounds = new THREE.Box3(
+    new THREE.Vector3(centerX - depth / 2, bottomY, centerZ - width / 2),
+    new THREE.Vector3(frontX + 0.08, topY, centerZ + width / 2),
+  );
+  const outline = new THREE.BoxHelper(root, 0xfff2b0);
+  outline.visible = false;
+  room.add(outline);
+  return { root, bounds, hoverTargets, outline, doors };
 }
 
 export interface ClassroomScene {
   colliders: THREE.Box3[];
-  snackPickup: THREE.Group;
+  snackCabinet: SnackCabinet;
   seats: ClassroomSeat[];
 }
 
@@ -727,6 +981,6 @@ export function createClassroom(scene: THREE.Scene): ClassroomScene {
     scene.add(light);
   }
 
-  const snackPickup = makePickupCookie(room);
-  return { colliders, snackPickup, seats };
+  const snackCabinet = makeSnackCabinet(room);
+  return { colliders, snackCabinet, seats };
 }
