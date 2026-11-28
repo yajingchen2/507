@@ -7,6 +7,8 @@ import {
 } from './classroom';
 import { FirstPersonControls } from './controls';
 import { roles, type RoleId } from './roles';
+import { ScoreLedger } from './scores';
+import { BITE_DURATION_SECONDS, isTeacherFacingClass, updateBite } from './sneaking';
 import './style.css';
 
 const menu = document.querySelector<HTMLElement>('#menu')!;
@@ -14,9 +16,21 @@ const game = document.querySelector<HTMLElement>('#game')!;
 const canvasHost = document.querySelector<HTMLElement>('#game-canvas')!;
 const hud = document.querySelector<HTMLElement>('#hud')!;
 const pauseMenu = document.querySelector<HTMLElement>('#pause-menu')!;
+const resultModal = document.querySelector<HTMLElement>('#result-modal')!;
+const resultTitle = document.querySelector<HTMLElement>('#result-title')!;
+const resultMessage = document.querySelector<HTMLElement>('#result-message')!;
+const roundScoreLabel = document.querySelector<HTMLElement>('#round-score')!;
+const totalScoreLabel = document.querySelector<HTMLElement>('#total-score')!;
+const resultRoundScore = document.querySelector<HTMLElement>('#result-round-score')!;
+const resultTotalScore = document.querySelector<HTMLElement>('#result-total-score')!;
+const scoreStorageWarning = document.querySelector<HTMLElement>('#score-storage-warning')!;
 const startHint = document.querySelector<HTMLElement>('#start-hint')!;
 const roleLabel = document.querySelector<HTMLElement>('#role-label')!;
 const snack = document.querySelector<HTMLElement>('#snack')!;
+const eatingHud = document.querySelector<HTMLElement>('#eating-hud')!;
+const biteMeter = document.querySelector<HTMLElement>('#bite-meter')!;
+const biteProgressFill = document.querySelector<HTMLElement>('#bite-progress-fill')!;
+const biteProgressLabel = document.querySelector<HTMLElement>('#bite-progress-label')!;
 const snackIcon = document.querySelector<HTMLElement>('#snack-icon')!;
 const snackCount = document.querySelector<HTMLElement>('#snack-count')!;
 const hudHint = document.querySelector<HTMLElement>('#hud-hint')!;
@@ -26,6 +40,9 @@ const pointerDot = document.querySelector<HTMLElement>('#pointer-dot')!;
 const cabinetPanel = document.querySelector<HTMLElement>('#cabinet-panel')!;
 const cabinetPanelText = document.querySelector<HTMLElement>('#cabinet-panel-text')!;
 const takeSnackButton = document.querySelector<HTMLButtonElement>('#take-snack-button')!;
+const replayButton = document.querySelector<HTMLButtonElement>('#replay-button')!;
+const scoreboard = document.querySelector<HTMLElement>('#scoreboard')!;
+const scores = new ScoreLedger(() => window.localStorage);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -57,6 +74,8 @@ let snackPortions = 0;
 let hasTakenSnack = false;
 let primaryHeld = false;
 let biteProgress = 0;
+let teacherCycleElapsed = 0;
+let roundFinished = false;
 let pointerInsideCanvas = false;
 let inClassroomMode = false;
 let mouseLookFallback = false;
@@ -81,17 +100,64 @@ function updateOverlay(paused: boolean): void {
   if (paused) actionHint.classList.add('hidden');
 }
 
+function refreshScores(): void {
+  const roundScore = String(scores.roundScore);
+  const totalScore = String(scores.totalScore);
+  roundScoreLabel.textContent = roundScore;
+  totalScoreLabel.textContent = totalScore;
+  resultRoundScore.textContent = roundScore;
+  resultTotalScore.textContent = totalScore;
+  scoreStorageWarning.classList.toggle('hidden', !scores.persistenceError);
+  scoreboard.classList.toggle('hidden', currentRole !== 'snacker');
+}
+
+function finishRound(caught: boolean): void {
+  if (roundFinished) return;
+  roundFinished = true;
+  biteProgress = 0;
+  scores.finishRound();
+  refreshScores();
+  controls.pause();
+  resultTitle.textContent = caught ? '被老师发现了！' : '成功偷吃！';
+  resultMessage.textContent = caught
+    ? '老师转过身时，你还在吃零食。'
+    : '趁老师背对全班，顺利吃完了零食。';
+  resultModal.classList.remove('hidden');
+  actionHint.classList.add('hidden');
+}
+
+function updateTeacher(delta: number): boolean {
+  if (currentRole !== 'snacker' || !currentSeat || roundFinished
+    || !pauseMenu.classList.contains('hidden')) return false;
+  teacherCycleElapsed += delta;
+  const facingClass = isTeacherFacingClass(teacherCycleElapsed);
+  classroom.teacher.rotation.y = facingClass ? 0 : Math.PI;
+  return facingClass;
+}
+
 function isInsideClassroom(): boolean {
   const { x, z } = camera.position;
   return x > -13.6 && x < 13.6 && z > -10.3 && z < 10.2;
 }
 
 function refreshSnackHud(): void {
-  const visible = currentRole === 'snacker' && snackPortions > 0;
-  snack.classList.toggle('hidden', !visible);
+  const hasSnack = currentRole === 'snacker' && currentSeat !== undefined && snackPortions > 0;
+  const isEating = hasSnack && primaryHeld && !roundFinished;
+  const showBiteMeter = hasSnack && (isEating || biteProgress > 0);
+  eatingHud.classList.toggle('hidden', !isEating && !showBiteMeter);
+  snack.classList.toggle('hidden', !isEating);
+  biteMeter.classList.toggle('hidden', !showBiteMeter);
   snackIcon.textContent = carriedSnack?.icon ?? '🍪';
   snackIcon.setAttribute('aria-label', carriedSnack?.name ?? '零食');
   snackCount.textContent = String(snackPortions);
+  refreshBiteMeter();
+}
+
+function refreshBiteMeter(): void {
+  const percent = Math.min(100, Math.round(biteProgress / BITE_DURATION_SECONDS * 100));
+  biteProgressFill.style.width = `${percent}%`;
+  biteProgressLabel.textContent = `${percent}%`;
+  biteMeter.setAttribute('aria-valuenow', String(percent));
 }
 
 function updateHudHint(): void {
@@ -301,11 +367,16 @@ controls = new FirstPersonControls(camera, renderer.domElement, classroom.collid
     if (currentSeat) {
       controls.stand(currentSeat.standingPosition);
       currentSeat = undefined;
+      teacherCycleElapsed = 0;
+      classroom.teacher.rotation.y = Math.PI;
+      refreshSnackHud();
       return;
     }
     const seat = findSeatInView();
     if (seat) {
       currentSeat = seat;
+      teacherCycleElapsed = 0;
+      classroom.teacher.rotation.y = Math.PI;
       controls.sit(seat.sittingPosition, seat.yaw);
     }
   },
@@ -317,7 +388,9 @@ controls = new FirstPersonControls(camera, renderer.domElement, classroom.collid
     }
   },
   onPrimaryAction: (pressed) => {
-    primaryHeld = pressed;
+    primaryHeld = pressed && currentRole === 'snacker' && currentSeat !== undefined
+      && snackPortions > 0 && !roundFinished;
+    refreshSnackHud();
   },
 });
 
@@ -343,6 +416,7 @@ function resetCabinet(): void {
 }
 
 function enterGame(roleId: RoleId): void {
+  scores.startRound();
   const role = roles[roleId];
   currentRole = roleId;
   currentSeat = undefined;
@@ -351,6 +425,10 @@ function enterGame(roleId: RoleId): void {
   hasTakenSnack = false;
   primaryHeld = false;
   biteProgress = 0;
+  teacherCycleElapsed = 0;
+  roundFinished = false;
+  classroom.teacher.rotation.y = Math.PI;
+  resultModal.classList.add('hidden');
   inClassroomMode = false;
   mouseLookFallback = false;
   updateHudHint();
@@ -359,6 +437,7 @@ function enterGame(roleId: RoleId): void {
   controls.reset(role);
   controls.setMouseMode(roleId === 'snacker' ? 'free' : 'pointer-lock');
   roleLabel.textContent = role.label;
+  refreshScores();
   menu.classList.add('hidden');
   game.classList.remove('hidden');
   pauseMenu.classList.add('hidden');
@@ -370,15 +449,21 @@ function enterGame(roleId: RoleId): void {
 
 function returnToMenu(): void {
   controls.disable();
+  scores.startRound();
   currentRole = undefined;
   currentSeat = undefined;
   carriedSnack = undefined;
   snackPortions = 0;
   primaryHeld = false;
   biteProgress = 0;
+  teacherCycleElapsed = 0;
+  roundFinished = false;
+  classroom.teacher.rotation.y = Math.PI;
+  resultModal.classList.add('hidden');
   inClassroomMode = false;
   mouseLookFallback = false;
   updateHudHint();
+  refreshScores();
   resetCabinet();
   refreshSnackHud();
   actionHint.classList.add('hidden');
@@ -400,6 +485,7 @@ document.querySelector<HTMLButtonElement>('#resume-button')!.addEventListener('c
 });
 document.querySelector<HTMLButtonElement>('#menu-button')!.addEventListener('click', returnToMenu);
 takeSnackButton.addEventListener('click', takeSelectedSnack);
+replayButton.addEventListener('click', () => enterGame('snacker'));
 renderer.domElement.addEventListener('click', handleCanvasClick);
 renderer.domElement.addEventListener('pointermove', (event) => {
   const bounds = renderer.domElement.getBoundingClientRect();
@@ -436,6 +522,7 @@ function animate(now: number): void {
   controls.update(now);
 
   const delta = Math.min((now - previousFrame) / 1000, 0.05);
+  const teacherFacingClass = updateTeacher(delta);
   for (const door of classroom.snackCabinet.doors) {
     const targetRotation = Number(door.pivot.userData.targetRotation ?? 0);
     door.pivot.rotation.y = THREE.MathUtils.damp(door.pivot.rotation.y, targetRotation, 9, delta);
@@ -459,12 +546,17 @@ function animate(now: number): void {
   }
 
   if (currentRole === 'snacker' && currentSeat && snackPortions > 0
-    && primaryHeld && isInsideClassroom()) {
-    biteProgress += delta;
-    if (biteProgress >= 0.7) {
+    && primaryHeld && isInsideClassroom() && pauseMenu.classList.contains('hidden')) {
+    const bite = updateBite(biteProgress, delta, primaryHeld, teacherFacingClass);
+    biteProgress = bite.progress;
+    if (bite.outcome === 'caught') {
+      finishRound(true);
+    } else if (bite.outcome === 'success') {
+      scores.awardSnack();
+      refreshScores();
       snackPortions = 0;
-      biteProgress = 0;
       refreshSnackHud();
+      finishRound(false);
     }
   }
 
@@ -484,7 +576,7 @@ function animate(now: number): void {
       actionHint.classList.remove('hidden');
     } else if (currentSeat) {
       if (snackPortions > 0 && primaryHeld) {
-        actionHint.textContent = `按住左键吃 ${Math.min(100, Math.round(biteProgress / 0.7 * 100))}%`;
+        actionHint.textContent = `按住左键吃 ${Math.min(100, Math.round(biteProgress / BITE_DURATION_SECONDS * 100))}%`;
       } else if (snackPortions > 0) {
         actionHint.textContent = '按住左键吃';
       } else {
@@ -502,7 +594,7 @@ function animate(now: number): void {
       actionHint.classList.remove('hidden');
     }
   }
-  snack.style.setProperty('--bite-progress', `${Math.min(1, biteProgress / 0.7)}`);
+  refreshBiteMeter();
   snack.classList.toggle('snack-one-left', snackPortions === 1);
   previousFrame = now;
   renderer.render(scene, camera);

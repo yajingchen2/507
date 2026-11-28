@@ -15,7 +15,6 @@ const palette = {
   uniform: 0x568b86,
   uniformDark: 0x405e60,
   board: 0x164637,
-  ink: 0xf5ebd6,
   skin: 0xf0bd91,
 };
 
@@ -514,9 +513,10 @@ function makeStudent(parent: THREE.Group, seat: number): void {
   }
 }
 
-function makeTeacher(parent: THREE.Group): void {
+function makeTeacher(parent: THREE.Group): THREE.Group {
   const person = new THREE.Group();
   person.position.set(-3.15, 0, -7.5);
+  person.rotation.y = Math.PI;
   parent.add(person);
 
   const cardigan = 0xe2a51c;
@@ -560,6 +560,7 @@ function makeTeacher(parent: THREE.Group): void {
   box(person, [0.045, 0.36, 0.035], [0.09, 1.36, 0.31], 0x2d70bd).rotation.z = 0.22;
   box(person, [0.3, 0.22, 0.07], [0, 1.15, 0.34], 0x2466ae);
   box(person, [0.2, 0.13, 0.025], [0, 1.15, 0.385], 0xe8f0ed);
+  return person;
 }
 
 function makeWindows(room: THREE.Group): void {
@@ -900,6 +901,7 @@ export interface ClassroomScene {
   colliders: THREE.Box3[];
   snackCabinet: SnackCabinet;
   seats: ClassroomSeat[];
+  teacher: THREE.Group;
 }
 
 export function createClassroom(scene: THREE.Scene): ClassroomScene {
@@ -939,10 +941,6 @@ export function createClassroom(scene: THREE.Scene): ClassroomScene {
   box(room, [11.62, 0.16, 0.28], [0, 4.63, -10.04], palette.wood);
   box(room, [11.62, 0.16, 0.28], [0, 2.27, -10.04], palette.wood);
   box(room, [11.9, 0.13, 0.34], [0, 2.22, -10.03], palette.woodLight);
-  box(room, [0.11, 0.92, 0.025], [-3.45, 3.49, -10.06], palette.ink);
-  box(room, [0.88, 0.08, 0.025], [-3.08, 3.07, -10.06], palette.ink);
-  box(room, [0.11, 0.48, 0.025], [2.82, 3.46, -10.06], palette.ink);
-  box(room, [0.78, 0.08, 0.025], [3.15, 3.24, -10.06], palette.ink);
 
   box(room, [3.5, 0.18, 1.25], [0, 1.04, -7.7], palette.woodLight, {
     collider: true,
@@ -952,7 +950,7 @@ export function createClassroom(scene: THREE.Scene): ClassroomScene {
   for (const legX of [-1.25, 1.25]) {
     box(room, [0.12, 0.45, 0.12], [legX, 0.23, -7.7], palette.metal, { material: furnitureMaterials.metal });
   }
-  makeTeacher(room);
+  const teacher = makeTeacher(room);
 
   const seats: ClassroomSeat[] = [];
   const rowPositions = [-3.65, 0.05, 3.75];
@@ -1005,5 +1003,5 @@ export function createClassroom(scene: THREE.Scene): ClassroomScene {
   }
 
   const snackCabinet = makeSnackCabinet(room);
-  return { colliders, snackCabinet, seats };
+  return { colliders, snackCabinet, seats, teacher };
 }
