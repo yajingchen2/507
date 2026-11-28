@@ -57,6 +57,7 @@ export interface SnackCabinetDoor {
   hitTarget: THREE.Mesh;
   highlight: THREE.BoxHelper;
   contents: THREE.Group;
+  openAngle: number;
   open: boolean;
 }
 
@@ -793,6 +794,11 @@ function makeSnackCabinet(room: THREE.Group): SnackCabinet {
     const y = topY - 0.08 - row * horizontalCell;
     hoverTargets.push(box(root, [0.18, 0.1, width - 0.14], [dividerX, y, centerZ], 0xffb52e, { material: woodLight }));
   }
+  for (let row = 0; row < 3; row += 1) {
+    const boundaryY = topY - 0.08 - (row + 1) * horizontalCell;
+    const shelfY = row === 2 ? bottomY + 0.19 : boundaryY + 0.01;
+    box(root, [depth - 0.16, 0.08, insideWidth], [centerX + 0.03, shelfY, centerZ], 0xffca4e, { material: woodLight });
+  }
 
   const foods: SnackOption[][] = [
     [
@@ -820,8 +826,9 @@ function makeSnackCabinet(room: THREE.Group): SnackCabinet {
       const zCenter = centerZ + insideWidth / 2 - verticalCell * (column + 0.5);
       const yCenter = topY - 0.08 - horizontalCell * (row + 0.5);
       const hingeZ = zCenter + doorWidth / 2;
+      const hingeOffset = row === 2 ? 0.22 : 0.14;
       const pivot = new THREE.Group();
-      pivot.position.set(frontX, yCenter, hingeZ);
+      pivot.position.set(frontX - hingeOffset, yCenter, hingeZ - hingeOffset);
       root.add(pivot);
 
       const door = new THREE.Mesh(
@@ -831,34 +838,50 @@ function makeSnackCabinet(room: THREE.Group): SnackCabinet {
           roughness: 0.4,
         }),
       );
-      door.position.set(0.04, 0, -doorWidth / 2);
+      door.position.set(0.04 + hingeOffset, 0, -doorWidth / 2 + hingeOffset);
       door.castShadow = true;
       door.receiveShadow = true;
       pivot.add(door);
 
       for (const hingeY of [-doorHeight * 0.29, doorHeight * 0.29]) {
-        const hinge = box(pivot, [0.07, 0.17, 0.055], [0.1, hingeY, 0.01], 0x9a8673, { material: hingeMaterial });
+        const hinge = box(
+          pivot,
+          [0.07, 0.17, 0.055],
+          [0.1 + hingeOffset, hingeY, 0.01 + hingeOffset],
+          0x9a8673,
+          { material: hingeMaterial },
+        );
         hoverTargets.push(hinge);
       }
-      const handle = sphere(pivot, 0.075, [0.12, 0, -doorWidth * 0.82], 0xffe69b);
+      const handle = sphere(
+        pivot,
+        0.075,
+        [0.12 + hingeOffset, 0, -doorWidth * 0.82 + hingeOffset],
+        0xffe69b,
+      );
       handle.material = handleMaterial;
       const hitTarget = new THREE.Mesh(
         new THREE.BoxGeometry(0.26, doorHeight, doorWidth),
         new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }),
       );
-      hitTarget.position.set(0.08, 0, -doorWidth / 2);
+      hitTarget.position.set(0.08 + hingeOffset, 0, -doorWidth / 2 + hingeOffset);
       pivot.add(hitTarget);
 
       const contents = new THREE.Group();
-      contents.position.set(centerX + 0.2, yCenter, zCenter);
+      contents.position.set(centerX + (column === 2 ? -0.22 : 0.2), 0, zCenter - (column === 2 ? 0.2 : 0));
       root.add(contents);
       makeCabinetSnack(contents, foods[row][column]);
+      contents.updateWorldMatrix(true, true);
+      const snackBounds = new THREE.Box3().setFromObject(contents);
+      const shelfTop = (row === 2 ? bottomY + 0.23 : topY - 0.08 - (row + 1) * horizontalCell + 0.05);
+      contents.position.y += shelfTop - snackBounds.min.y;
       contents.visible = false;
 
       const highlight = new THREE.BoxHelper(pivot, 0xfff2b0);
       highlight.visible = false;
       room.add(highlight);
-      doors.push({ snack: foods[row][column], pivot, hitTarget, highlight, contents, open: false });
+      const openAngle = [-1.42, -1.48, -1.55][column] - (row === 1 && column === 2 ? 0.01 : 0);
+      doors.push({ snack: foods[row][column], pivot, hitTarget, highlight, contents, openAngle, open: false });
       hoverTargets.push(door, handle, hitTarget);
     }
   }

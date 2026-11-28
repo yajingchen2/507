@@ -67,6 +67,7 @@ let cabinetReturnPose: ReturnType<FirstPersonControls['getPose']> | undefined;
 let hoveredCabinet = false;
 let hoveredDoor: SnackCabinetDoor | undefined;
 let selectedDoor: SnackCabinetDoor | undefined;
+let doorTransition: { closing: SnackCabinetDoor; next?: SnackCabinetDoor } | undefined;
 let previousFrame = performance.now();
 let controls: FirstPersonControls;
 
@@ -164,9 +165,15 @@ function refreshCabinetUi(): void {
   crosshair.classList.toggle('hidden', currentRole === 'snacker' && (!inClassroomMode || cabinetView));
 
   cabinetPanel.classList.toggle('hidden', !cabinetView || cabinetTransition);
-  const canTake = Boolean(selectedDoor?.open) && !hasTakenSnack;
+  const canTake = Boolean(selectedDoor?.open) && !hasTakenSnack && !doorTransition;
   takeSnackButton.classList.toggle('hidden', !canTake);
-  if (selectedDoor) {
+  if (doorTransition?.next) {
+    const text = `正在合上${doorTransition.closing.snack.name}，准备打开${doorTransition.next.snack.name}`;
+    if (cabinetPanelText.textContent !== text) cabinetPanelText.textContent = text;
+  } else if (doorTransition) {
+    const text = '正在合上柜门';
+    if (cabinetPanelText.textContent !== text) cabinetPanelText.textContent = text;
+  } else if (selectedDoor) {
     const text = hasTakenSnack
       ? '每局只能带走一份零食'
       : `已打开：${selectedDoor.snack.name}`;
@@ -185,7 +192,7 @@ function showCabinetView(): void {
   cabinetView = true;
   cabinetTransition = true;
   startHint.classList.add('hidden');
-  selectedDoor = undefined;
+  selectedDoor = classroom.snackCabinet.doors.find((door) => door.open);
   controls.moveCameraTo({
     position: [11.2, 1.85, 15.3],
     yaw: Math.PI / 2,
@@ -204,6 +211,7 @@ function leaveCabinetView(snackToTake?: SnackOption): void {
   cabinetClosing = true;
   cabinetView = false;
   cabinetTransition = true;
+  if (doorTransition) doorTransition.next = undefined;
   selectedDoor = undefined;
   takeSnackButton.classList.add('hidden');
   const returnPose = cabinetReturnPose;
@@ -226,16 +234,39 @@ function leaveCabinetView(snackToTake?: SnackOption): void {
   refreshCabinetUi();
 }
 
-function toggleCabinetDoor(door: SnackCabinetDoor): void {
-  door.open = !door.open;
-  door.contents.visible = door.open;
-  door.pivot.userData.targetRotation = door.open ? -1.32 : 0;
-  selectedDoor = door.open ? door : undefined;
+function openCabinetDoor(door: SnackCabinetDoor): void {
+  door.open = true;
+  door.contents.visible = true;
+  door.pivot.userData.targetRotation = door.openAngle;
+  selectedDoor = door;
   refreshCabinetUi();
 }
 
+function toggleCabinetDoor(door: SnackCabinetDoor): void {
+  if (doorTransition) return;
+  if (selectedDoor === door) {
+    door.open = false;
+    door.pivot.userData.targetRotation = 0;
+    selectedDoor = undefined;
+    doorTransition = { closing: door };
+    refreshCabinetUi();
+    return;
+  }
+  if (selectedDoor) {
+    const closing = selectedDoor;
+    closing.open = false;
+    closing.pivot.userData.targetRotation = 0;
+    selectedDoor = undefined;
+    doorTransition = { closing, next: door };
+    refreshCabinetUi();
+    return;
+  }
+  openCabinetDoor(door);
+}
+
 function handleCanvasClick(): void {
-  if (currentRole !== 'snacker' || cabinetTransition || pauseMenu.classList.contains('hidden') === false) return;
+  if (currentRole !== 'snacker' || cabinetTransition || doorTransition
+    || pauseMenu.classList.contains('hidden') === false) return;
 
   updateCabinetHover();
   if (cabinetView) {
@@ -246,7 +277,7 @@ function handleCanvasClick(): void {
 }
 
 function takeSelectedSnack(): void {
-  if (!selectedDoor?.open || hasTakenSnack) return;
+  if (!selectedDoor?.open || hasTakenSnack || doorTransition) return;
   hasTakenSnack = true;
   leaveCabinetView(selectedDoor.snack);
 }
@@ -306,6 +337,7 @@ function resetCabinet(): void {
   hoveredCabinet = false;
   hoveredDoor = undefined;
   selectedDoor = undefined;
+  doorTransition = undefined;
   controls.setInteractionLocked(false);
   refreshCabinetUi();
 }
@@ -407,6 +439,14 @@ function animate(now: number): void {
   for (const door of classroom.snackCabinet.doors) {
     const targetRotation = Number(door.pivot.userData.targetRotation ?? 0);
     door.pivot.rotation.y = THREE.MathUtils.damp(door.pivot.rotation.y, targetRotation, 9, delta);
+    if (doorTransition?.closing === door && Math.abs(door.pivot.rotation.y - targetRotation) < 0.02) {
+      door.pivot.rotation.y = targetRotation;
+      door.contents.visible = false;
+      const next = doorTransition.next;
+      doorTransition = undefined;
+      if (next) openCabinetDoor(next);
+      else refreshCabinetUi();
+    }
   }
 
   if (currentRole === 'snacker' && !inClassroomMode && !cabinetView && isInsideClassroom()) {
